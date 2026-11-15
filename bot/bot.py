@@ -582,9 +582,25 @@ def _post_from(text: str) -> str:
     return t[:700].rsplit(" ", 1)[0] + ("…" if len(t) > 700 else "")
 
 
+def selftest():
+    """بدون مفتاح: يفحص المصادر ويرسم كارت تجريبي، حتى نتأكد إن كل شي شغال."""
+    print("BOT_TOKEN غير موجود — فحص ذاتي فقط")
+    sources = load_sources()
+    items, errors = fetch_all(sources)
+    anbar = [i for i in items if is_anbar(i["text"], i["scope"])]
+    print(f"sources={len(sources)} failed={errors} items={len(items)} anbar={len(anbar)}")
+    for it in anbar[:5]:
+        print(" -", it["source"], "|", headline_from(it["text"]).replace("\n", " / "))
+    out = Path(tempfile.mkdtemp()) / "selftest.jpg"
+    t = headline_from(anbar[0]["text"]) if anbar else "فحص ذاتي لبوت الأنبار بوست"
+    render_cards([{"tpl": "split-d", "title": t, "loc": "الأنبار", "cat": "محلي", "image": "", "out": str(out)}])
+    print("card:", out.exists() and out.stat().st_size)
+
+
 def main():
     if not TOKEN:
-        sys.exit("BOT_TOKEN غير موجود")
+        selftest()
+        return
     st = load_state()
     for q in st.get("queue", []):
         if isinstance(q.get("when"), str):
