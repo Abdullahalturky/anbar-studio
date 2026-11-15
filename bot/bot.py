@@ -39,7 +39,7 @@ AI_KEY = os.environ.get("ANTHROPIC_API_KEY", "").strip()
 AI_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-haiku-4-5").strip()
 MAX_PER_RUN = int(os.environ.get("MAX_PER_RUN", "6"))
 MAX_AGE_H = float(os.environ.get("MAX_AGE_HOURS", "4"))
-TAGS = os.environ.get("POST_TAGS", "#الأنبار #الأنبار_بوست")
+TAGS = os.environ.get("POST_TAGS", "").strip() or "#الأنبار #الأنبار_بوست"
 API = os.environ.get("TG_API") or f"https://api.telegram.org/bot{TOKEN}"
 UA = {"User-Agent": "Mozilla/5.0 (AnbarPostBot; +https://t.me/)"}
 BAGHDAD = timezone(timedelta(hours=3))
