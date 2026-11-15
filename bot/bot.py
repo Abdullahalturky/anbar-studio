@@ -45,6 +45,9 @@ UA = {"User-Agent": "Mozilla/5.0 (AnbarPostBot; +https://t.me/)"}
 BAGHDAD = timezone(timedelta(hours=3))
 
 TEMPLATES = {"split-d": "مقسوم داكن", "split-l": "مقسوم فاتح", "loc": "بموقع", "trend": "متداول", "breaking": "عاجل"}
+SIZES = {"post45": "4:5", "post": "3:4", "reel": "9:16"}
+STUDIO_URL = os.environ.get("STUDIO_URL", "").strip() or "https://abdullahalturky.github.io/anbar-studio/"
+LOOP_SECONDS = int(os.environ.get("LOOP_SECONDS", "240"))
 
 # ---------------------------------------------------------------- relevance
 PLACES = ["الأنبار", "الانبار", "الرمادي", "الفلوجة", "الفلوجه", "هيت", "الرطبة", "راوة", "الخالدية",
@@ -318,6 +321,7 @@ def keyboard(pid, published=False):
     return {"inline_keyboard": [
         [{"text": "✅ انشر", "callback_data": f"pub:{pid}"}, {"text": "🔴 انشر كعاجل", "callback_data": f"urg:{pid}"}],
         [{"text": "🎨 " + n, "callback_data": f"tpl:{pid}:{k}"} for k, n in list(TEMPLATES.items())[:4]],
+        [{"text": "📐 " + n, "callback_data": f"siz:{pid}:{k}"} for k, n in SIZES.items()],
         [{"text": "✏️ تعديل", "callback_data": f"edt:{pid}"}, {"text": "❌ تجاهل", "callback_data": f"skp:{pid}"}],
     ]}
 
@@ -362,16 +366,56 @@ def uid(link, title):
 # ---------------------------------------------------------------- card (re)build
 def build_card(p, tmpdir: Path):
     img = ""
-    if p.get("image_url"):
+    if p.get("tg_file"):
+        img = tg_download(p["tg_file"], tmpdir / f"{p['id']}_src")
+    elif p.get("image_url"):
         img = download(p["image_url"], tmpdir / f"{p['id']}_src")
-    out = tmpdir / f"{p['id']}_{p['tpl']}.jpg"
-    render_cards([{"tpl": p["tpl"], "title": p["title"], "loc": p["loc"], "cat": p["cat"], "image": img, "out": str(out)}])
+    out = tmpdir / f"{p['id']}_{p['tpl']}_{p.get('size', 'post45')}_{int(time.time())}.jpg"
+    render_cards([{"tpl": p["tpl"], "size": p.get("size", "post45"), "title": p["title"], "loc": p["loc"],
+                   "cat": p["cat"], "image": img, "out": str(out)}])
     return out if out.exists() else None
 
 
-def send_candidate(st, p, card: Path):
+def tg_download(file_id: str, dest: Path) -> str:
+    """ينزّل صورة أرسلها المستخدم للبوت."""
+    f = tg("getFile", file_id=file_id)
+    if not f or not f.get("file_path"):
+        return ""
+    base = API.replace("/bot", "/file/bot", 1)
+    try:
+        r = requests.get(f"{base}/{f['file_path']}", timeout=60)
+        if r.ok:
+            dest = dest.with_suffix(Path(f["file_path"]).suffix or ".jpg")
+            dest.write_bytes(r.content)
+            return str(dest)
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def studio_buttons():
+    return {"inline_keyboard": [
+        [{"text": "🎬 افتح الاستوديو هنا", "web_app": {"url": STUDIO_URL}}],
+        [{"text": "🌐 افتح بالمتصفح (للتنزيل والحفظ)", "url": STUDIO_URL}],
+    ]}
+
+
+def setup_bot(st):
+    """زر القائمة يفتح الاستوديو، وقائمة الأوامر. مرة وحدة."""
+    if st.get("setup_v") == 1:
+        return
+    tg("setChatMenuButton", menu_button={"type": "web_app", "text": "الاستوديو", "web_app": {"url": STUDIO_URL}})
+    tg("setMyCommands", commands=[
+        {"command": "studio", "description": "فتح استوديو الأنبار بوست"},
+        {"command": "card", "description": "شلون أسوي كارت من صورة ونص"},
+        {"command": "status", "description": "حالة البوت والرصد"},
+        {"command": "start", "description": "رقم حسابك"}])
+    st["setup_v"] = 1
+
+
+def send_candidate(st, p, card: Path, only=None):
     p["msgs"] = {}
-    for chat in ADMINS:
+    for chat in (only or ADMINS):
         with open(card, "rb") as f:
             res = tg("sendPhoto", files={"photo": f}, chat_id=chat, caption=admin_caption(p),
                      parse_mode="HTML", reply_markup=keyboard(p["id"]))
@@ -405,8 +449,8 @@ def publish(p):
 
 
 # ---------------------------------------------------------------- updates
-def handle_updates(st, tmpdir: Path):
-    ups = tg("getUpdates", offset=st.get("offset", 0) + 1 if st.get("offset") else None, timeout=0,
+def handle_updates(st, tmpdir: Path, wait: int = 0):
+    ups = tg("getUpdates", offset=st.get("offset", 0) + 1 if st.get("offset") else None, timeout=wait,
              allowed_updates=["message", "callback_query"]) or []
     for u in ups:
         st["offset"] = u["update_id"]
@@ -453,6 +497,11 @@ def on_callback(st, q, tmpdir):
         card = build_card(p, tmpdir)
         if card:
             replace_card(p, card, f"🎨 القالب: {TEMPLATES.get(p['tpl'], p['tpl'])}")
+    elif act == "siz":
+        p["size"] = parts[2]
+        card = build_card(p, tmpdir)
+        if card:
+            replace_card(p, card, f"📐 المقاس: {SIZES.get(p['size'], p['size'])}")
     elif act == "edt":
         res = tg("sendMessage", chat_id=who, parse_mode="HTML",
                  text="✏️ ارسل التعديل <b>ردّاً على هذي الرسالة</b>:\n"
@@ -475,12 +524,29 @@ def on_message(st, m, tmpdir):
         return
     if chat not in ADMINS:
         return
+    if text.startswith("/studio"):
+        tg("sendMessage", chat_id=chat, text="🎬 استوديو الأنبار بوست بكل أقسامه: الكروت، والفيديوهات، والأغلفة.",
+           reply_markup=studio_buttons())
+        return
+    if text.startswith("/card") or text.startswith("/help"):
+        tg("sendMessage", chat_id=chat, parse_mode="HTML", text=(
+            "🖼 <b>كارت من صورة ونص</b>\n"
+            "دز صورة، واكتب بالتعليق عليها:\n"
+            "• السطر الأول (والثاني إذا تريد) = عنوان الكارت\n"
+            "• بعد سطر فارغ = نص المنشور\n\n"
+            "أو دز نص بس بدون صورة، ويطلع الكارت بخلفية الهوية.\n"
+            "يرجعلك الكارت ويا أزرار: القالب، والمقاس، والنشر بالقناة."))
+        return
     if text.startswith("/status"):
         pend = sum(1 for p in st["pending"].values() if not p.get("done"))
         tg("sendMessage", chat_id=chat, text=f"البوت شغال ✅\nبانتظار الموافقة: {pend}\nبالطابور: {len(st['queue'])}\n"
                                               f"المصادر: {len(load_sources())}")
         return
     rep = m.get("reply_to_message")
+    caption = (m.get("caption") or "").strip()
+    if m.get("photo") or (text and not rep and not text.startswith("/")):
+        manual_card(st, m, chat, caption if m.get("photo") else text, tmpdir)
+        return
     if not rep or not text:
         return
     pid = st["await"].pop(f"{chat}:{rep['message_id']}", None)
@@ -501,6 +567,36 @@ def on_message(st, m, tmpdir):
     if card:
         replace_card(p, card, "✏️ تم التعديل")
     tg("sendMessage", chat_id=chat, text="تم التعديل ✅ راجع الكارت واضغط انشر.")
+
+
+def split_title_post(text: str):
+    head, _, body = text.partition("\n\n")
+    lines = [x.strip() for x in head.split("\n") if x.strip()]
+    if not lines:
+        return "", body.strip()
+    title = "\n".join(lines[:2]) if len(lines) > 1 and len(lines[0]) < 45 else headline_from(head)
+    return title, (body.strip() or text.strip())
+
+
+def manual_card(st, m, chat, text, tmpdir):
+    if not text and not m.get("photo"):
+        return
+    title, post = split_title_post(text) if text else ("", "")
+    if not title:
+        tg("sendMessage", chat_id=chat, text="اكتب عنوان الخبر بالتعليق على الصورة حتى أسوي الكارت ✍️")
+        return
+    pid = f"m{chat[-4:]}{m['message_id']}"
+    p = {"id": pid, "source": "من إرسالك", "link": "", "ts": time.time(), "also": [], "title": title, "post": post,
+         "loc": guess_loc(text), "cat": guess_cat(text), "size": "post45", "manual": True}
+    p["tpl"] = "breaking" if p["cat"] == "عاجل" else "split-d"
+    if m.get("photo"):
+        p["tg_file"] = m["photo"][-1]["file_id"]
+    tg("sendChatAction", chat_id=chat, action="upload_photo")
+    card = build_card(p, tmpdir)
+    if card:
+        send_candidate(st, p, card, only=[chat])
+    else:
+        tg("sendMessage", chat_id=chat, text="⚠️ ما گدرت أرسم الكارت، جرّب مرة ثانية.")
 
 
 # ---------------------------------------------------------------- monitoring
@@ -609,12 +705,18 @@ def main():
             except ValueError:
                 q["when"] = None
     tmpdir = Path(tempfile.mkdtemp())
+    t0 = time.time()
     try:
+        setup_bot(st)
         handle_updates(st, tmpdir)
         save_state(st)
         if ADMINS:
             monitor(st, tmpdir)
-        handle_updates(st, tmpdir)  # أزرار انضغطت أثناء الرصد
+            save_state(st)
+        # يبقى يستلم الأزرار والرسائل لحد التشغيلة الجاية، حتى يرد بسرعة
+        while time.time() - t0 < LOOP_SECONDS:
+            handle_updates(st, tmpdir, wait=20)
+            save_state(st)
     finally:
         save_state(st)
 
